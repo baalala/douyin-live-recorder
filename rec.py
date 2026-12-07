@@ -7,6 +7,7 @@
 
 只吃标准库 + ffmpeg。分片录制：每段结束重新解析流地址（抖音的地址带签名会过期），
 所以断流、换 CDN、录几小时都不会挂；暂停/断电最多丢最后一段。
+成品写满 part_mb（默认 1GB）会自动合成一个 mp4，并新建任务接着录下一段。
 """
 import json
 import os
@@ -31,7 +32,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.4"
+VERSION = "1.5"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -42,6 +43,7 @@ CONF_DEFAULT = {
     "quality": "auto",
     "fav_minutes": 5,
     "min_free_mb": 1500,
+    "part_mb": 1024,          # 单个成品到 1GB 就合成，然后新建任务接着录；0 = 不切
     "keep_segs": False,
     "notify": True,
     "out_dir": "",
@@ -53,6 +55,7 @@ BACKOFF = [5, 10, 20, 40, 80, 160, 300]
 
 L = threading.RLock()
 RUN = {}          # task_id -> {proc, seg_start, seg_path, errh, last_bytes, rate}
+SPLITTING = set()  # 正在做「满 1GB 分段」的任务，防 worker 和网页按钮撞车
 LOGQ = deque(maxlen=400)
 DB = {"tasks": [], "favs": [], "hist": [], "conf": dict(CONF_DEFAULT)}
 
@@ -369,7 +372,8 @@ def merge(t):
         return
     out = out_dir()
     stamp = time.strftime("%Y-%m-%d_%H-%M", time.localtime(t["started"]))
-    base = "%s_%s" % (safe(t["nick"]), stamp)
+    part = int(t.get("part", 1) or 1)
+    base = "%s_%s" % (safe(t["nick"]), stamp) + ("" if part < 2 else "_%d" % part)
     name = base + ".mp4"
     k = 2
     while os.path.exists(os.path.join(out, name)):
@@ -397,7 +401,7 @@ def merge(t):
         with L:
             DB["hist"].insert(0, {"name": name, "path": dest,
                                   "bytes": os.path.getsize(dest),
-                                  "sec": real, "nick": t["nick"],
+                                  "sec": real, "nick": t["nick"], "part": part,
                                   "q": t.get("q_used", ""), "t": int(t["started"])})
             DB["hist"] = DB["hist"][:200]
         log("★ %s 合成完成 %s (%s)" % (t["nick"], name,
@@ -419,7 +423,7 @@ def merge(t):
             if r2.returncode == 0 and os.path.exists(one):
                 ok += 1
                 DB["hist"].insert(0, {"name": os.path.basename(one), "path": one,
-                                      "bytes": os.path.getsize(one),
+                                      "bytes": os.path.getsize(one), "part": part,
                                       "sec": s["sec"], "nick": t["nick"],
                                       "q": t.get("q_used", ""), "t": s["t"]})
         t["state"] = "done"
@@ -452,6 +456,14 @@ def step(t, now):
             close_seg(t, "手动结束")
         merge(t)
         t["stopped"] = time.time()
+        return
+    # 正在做分段收尾的任务，worker 先别插一脚（否则会给它重新起一段）
+    if t["id"] in SPLITTING:
+        return
+    # 成品写满（默认 1GB）：合成这一段，另起一个新任务接着录
+    cap = part_cap()
+    if cap and task_bytes(t) >= cap and (t["id"] in RUN or t.get("segs")):
+        split_part(t)
         return
     r = RUN.get(t["id"])
     if r:
@@ -500,6 +512,88 @@ def step(t, now):
         return
     if t["state"] == "rec":
         start_seg(t)
+
+
+# ------------------------------------------------- 成品写满自动分段（她 12-07 要）
+def part_cap():
+    """单个成品的体积上限（字节）；0 = 不切。"""
+    try:
+        v = int(float(str(conf().get("part_mb", 1024) or 0)))
+    except (TypeError, ValueError):
+        v = 0
+    return v * MB if v > 0 else 0
+
+
+def split_part(t, why=""):
+    """把已录的分片合成一个成品，再建一个新任务接着录同一个房间。
+
+    调用方保证 t 是 rec（或手动点的 roll）；这里自己负责 kill/close/merge。
+    """
+    tid = t["id"]
+    with L:
+        if tid in SPLITTING:          # worker 和网页按钮同时点进来
+            return None
+        SPLITTING.add(tid)
+    try:
+        return _split_part(t, why)
+    finally:
+        with L:
+            SPLITTING.discard(tid)
+
+
+def _split_part(t, why=""):
+    tid = t["id"]
+    got = task_bytes(t)
+    cap = part_cap()
+    log("◆ %s 已录 %s%s，先合成这一段，再新建任务接着录" %
+        (t["nick"], fmt_bytes(got),
+         ("（%s）" % why) if why else
+         (("（到 %s 上限）" % fmt_bytes(cap)) if cap else "")))
+    notify("%s 录满 %s，正在合成，合成完自动接着录" % (t["nick"], fmt_bytes(got)))
+    kill_seg(tid)
+    if tid in RUN:
+        close_seg(t, "分段收尾")
+    if not t.get("segs"):          # 一段数据都没落盘，别切出个空成品
+        log("· %s 这一段还没收到数据，先不切" % t["nick"])
+        save()
+        return None
+    t["stopped"] = time.time()
+    merge(t)                      # 里面写 hist、把状态设成 done
+    done_ok = t["state"] == "done" and t.get("out") and os.path.exists(t["out"])
+    if done_ok:
+        # 成品已经落到文件列表里了，这张 done 卡片就别留在任务堆里碍事
+        with L:
+            DB["tasks"] = [x for x in DB["tasks"] if x["id"] != tid]
+    # 还挂着别的手动任务时可能正在抢解析配额，失败一次就当还在播，让新任务自己退避重试
+    try:
+        info = douyin.resolve(t["url"])
+        live = bool(info.get("live"))
+        reason = "" if live else (info.get("reason") or "主播已下播")
+    except LiveError as e:
+        live, reason = True, ""
+        log("… %s 分段后确认状态失败（%s），先接着录，失败了会自动退避" % (t["nick"], e),
+            echo=False)
+    if not live:
+        log("▼ %s %s，不新建任务了" % (t["nick"], reason))
+        t["note"] = "已合成，%s" % reason
+        save()
+        return None
+    nt = {"id": new_id("t"), "url": t.get("url", ""),
+          "room_id": t.get("room_id", ""), "nick": t["nick"],
+          "title": t.get("title", ""), "quality": t.get("quality", "auto"),
+          "q_used": t.get("q_used", ""), "state": "rec",
+          "created": time.time(), "started": time.time(),
+          "segs": [], "bytes": 0, "fail": 0, "next": 0,
+          "note": "接上一个成品，自动续录", "prev": tid,
+          "part": int(t.get("part", 1) or 1) + 1,
+          "root": t.get("root") or tid}
+    with L:
+        DB["tasks"].insert(0, nt)
+    log("＋ 新建：%s 第%d个成品 接着录%s" % (
+        nt["nick"], nt["part"],
+        ("（上一段 %s）" % os.path.basename(t["out"])) if done_ok else ""))
+    save()
+    return nt
 
 
 # ---------------------------------------------------------------- 收藏主播
@@ -557,7 +651,7 @@ def add_task(text, quality="auto"):
          "room_id": info.get("room_id", ""), "nick": info["nick"],
          "title": info.get("title", ""), "quality": quality, "q_used": q,
          "state": "rec", "created": time.time(), "started": time.time(),
-         "segs": [], "bytes": 0, "fail": 0, "note": "", "next": 0}
+         "segs": [], "bytes": 0, "fail": 0, "note": "", "next": 0, "part": 1}
     with L:
         DB["tasks"].insert(0, t)
     log("＋ 新建：%s（%s）" % (t["nick"], QNAME.get(q, q)))
@@ -614,6 +708,10 @@ def act(tid, what):
         DB["tasks"] = [x for x in DB["tasks"] if x["id"] != tid]
         RUN.pop(tid, None)
         log("－ 删除任务 %s" % t["nick"])
+    elif what == "roll":
+        if t["state"] != "rec":
+            raise LiveError("只有正在录的任务能切段存档")
+        split_part(t, "手动切段")
     elif what == "retry":
         t["state"] = "rec"
         t["fail"] = 0
@@ -654,6 +752,8 @@ def view():
             "dur": int(task_dur(t)), "dur_s": fmt_dur(task_dur(t)),
             "bytes": task_bytes(t), "bytes_s": fmt_bytes(task_bytes(t)),
             "segs": len(t["segs"]), "note": t.get("note", ""),
+            "part": int(t.get("part", 1) or 1), "cap": part_cap(),
+            "cap_s": fmt_bytes(part_cap()) if part_cap() else "",
             "started": t.get("started", 0), "live": bool(r and r["proc"].poll() is None),
             "rate": int(r.get("rate", 0)) if r else 0,
             "rate_s": (("%d Mbps" % (r["rate"] / 1e6)) if r and r["rate"] > 1e6
@@ -819,7 +919,10 @@ class Handler(BaseHTTPRequestHandler):
                     for k in CONF_DEFAULT:
                         if k in b:
                             v = b[k]
-                            if k in ("port", "seg_minutes", "fav_minutes", "min_free_mb"):
+                            if k == "part_mb":
+                                v = max(0, int(float(str(v).strip() or 0)))
+                            elif k in ("port", "seg_minutes", "fav_minutes",
+                                       "min_free_mb"):
                                 v = int(v)
                             DB["conf"][k] = v
                     if "out_dir" in b:

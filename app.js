@@ -27,7 +27,7 @@ function chips(){
 }
 function taskCard(t){
   const d=document.createElement("div"); d.className="task"+((t.state==="rec"&&t.live)?" live":"");
-  const acts={rec:[["pause","暂停","gray"],["stop","结束并合成",""]],
+  const acts={rec:[["pause","暂停","gray"],["roll","存档续录","blue"],["stop","结束并合成",""]],
               paused:[["resume","继续录","blue"],["stop","合成","gray"],["del","删除","ghost"]],
               failed:[["retry","重试","blue"],["stop","合成","gray"],["del","删除","ghost"]],
               done:[["del","删除","ghost"]], ending:[], starting:[]}[t.state]||[];
@@ -37,16 +37,16 @@ function taskCard(t){
     `<div class="th"><div class="ava ${t.state==="paused"?"p":t.state==="rec"?"":"off"}">${esc(t.nick.slice(0,1))}</div>
      <div class="tm"><div class="nm">${esc(t.nick)} ${tag(t)}</div>
      <div class="ttl">${esc(t.title||"（这场没写标题）")}</div>
-     <div class="sub">${hm(t.started)} 开始 · 第 ${t.segs+1} 段 · ${esc(t.q_used||"—")}${t.rate_s?" · "+esc(t.rate_s):""}</div></div></div>
+     <div class="sub">${hm(t.started)} 开始 · 第 ${t.segs+1} 片 · ${esc(t.q_used||"—")}${t.rate_s?" · "+esc(t.rate_s):""}${t.part>1?" · 成品"+t.part:""}</div></div></div>
      <div class="stats"><div class="st"><em>${esc(t.dur_s)}</em><small>已录时长</small></div>
-     <div class="st ${t.state==="rec"?"hot":""}"><em>${esc(t.bytes_s)}</em><small>占用</small></div>
+     <div class="st ${t.state==="rec"?"hot":""}"><em>${esc(t.bytes_s)}</em><small>${t.cap_s&&t.state==="rec"?"录到 / "+esc(t.cap_s):"占用"}</small></div>
      <div class="st"><em>${t.segs}</em><small>分片</small></div></div>
      <div class="tf"><div class="${nc}">${esc(nt)}</div>
      ${acts.map(a=>`<button class="btn mini ${a[2]}" data-id="${t.id}" data-act="${a[0]}">${a[1]}</button>`).join("")}</div>`;
   d.querySelectorAll("button").forEach(b=>b.onclick=async()=>{
     b.disabled=true;
     try{ await post("/api/act",{id:b.dataset.id,act:b.dataset.act});
-      toast(b.dataset.act==="stop"?"开始合成，稍等几秒":"好了"); refresh(); setTimeout(refresh,2000);
+      toast(b.dataset.act==="stop"?"开始合成，稍等几秒":b.dataset.act==="roll"?"这一段在合成，接着会自动开录":"好了"); refresh(); setTimeout(refresh,2000);
     }catch(e){ toast(e.message,1); b.disabled=false; }
   });
   return d;
@@ -95,6 +95,7 @@ function renderSet(){
     `<div class="set"><label>每段时长（分钟）</label><input data-k="seg_minutes" type="number" min="1" value="${c.seg_minutes}"></div>
      <div class="set"><label>收藏查询间隔（分钟）</label><input data-k="fav_minutes" type="number" min="1" value="${c.fav_minutes}"></div>
      <div class="set"><label>磁盘低于多少 MB 就停</label><input data-k="min_free_mb" type="number" min="100" value="${c.min_free_mb}"></div>
+     <div class="set"><label>单个成品满多少 MB 就切新的（0 不切）</label><input data-k="part_mb" type="number" min="0" value="${c.part_mb}"></div>
      <div class="set"><label>默认清晰度</label><select data-k="quality">${Q.map(q=>`<option value="${q[0]}">${q[1]}</option>`).join("")}</select></div>
      <div class="set"><label>输出目录（留空自动）</label><input data-k="out_dir" value="${esc(c.out_dir)}"></div>
      <div class="set"><label>录完保留分片（默认删）</label><button class="sw ${c.keep_segs?"on":""}" data-k="keep_segs"></button></div>
@@ -120,6 +121,8 @@ function render(){
   $("#dpill").textContent="剩余 "+(fm>1024?(fm/1024).toFixed(1)+"G":fm+"M");
   $("#dpill").className="pill"+(fm<S.conf.min_free_mb?" bad":"");
   $("#outdir").textContent=S.disk.out_dir; $("#seglb").textContent=S.conf.seg_minutes; $("#favlb").textContent=S.conf.fav_minutes;
+  const pm=+S.conf.part_mb||0, pl=$("#partlb");
+  if(pl) pl.textContent = pm ? (pm>=1024 ? (pm/1024).toFixed(pm%1024?1:0)+" GB" : pm+" MB") : "不限";
   $("#tnum").textContent=S.tasks.filter(t=>t.state==="rec"||t.state==="paused"||t.state==="failed").length;
   $("#fnum").textContent=S.files.length; $("#fdir").textContent=S.disk.out_dir;
   const T=$("#tasks"); T.innerHTML="";
