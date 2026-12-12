@@ -831,7 +831,8 @@ class Handler(BaseHTTPRequestHandler):
         # 浏览器轮询 + 视频拖动经常半路断连，别把 traceback 刷进日志
         try:
             super().handle()
-        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                TimeoutError, OSError):
             self.close_connection = True
 
     def _static(self, rel, ctype):
