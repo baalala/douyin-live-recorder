@@ -185,7 +185,8 @@ function loadHls(){                  // 按需加载，不拖慢首页
   });
   return hlsReady;
 }
-function pvTip(m, bad){ const t=$("#pvtip"); t.textContent=m||""; t.style.color=bad?"#FFB3C0":""; t.style.display=m?"":"none"; }
+function pvTip(m, bad){ const t=$("#pvtip"); t.textContent=m||""; t.style.color=bad?"#FFB3C0":""; t.style.display=m?"":"none";
+  const v=$("#pvplayer"); if(v) v.style.visibility=(bad&&m)?"hidden":""; }   // 取不到流就别摆个空播放器
 function pvStop(){
   if(PV && PV.hls){ try{ PV.hls.destroy(); }catch(e){} }
   const v=$("#pvplayer"); if(v){ v.removeAttribute("src"); try{v.load();}catch(e){} }
