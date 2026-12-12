@@ -31,7 +31,7 @@ bash stop.sh restart          # 重启
 | 页面 | 干什么 |
 |---|---|
 | 录制 | 粘链接 → 选清晰度 → 开始录制；任务卡片上暂停 / 存档续录（立刻切一个成品）/ 结束并合成 / 删除 |
-| 收藏 | 存常看的主播，每隔几分钟查一次，**开播只标记不自动录**，点「录这个」才开录。存的是主播的固定房间号（`live.douyin.com/房号`），她换第几场都能追到 |
+| 收藏 | 存常看的主播，每隔几分钟查一次，**开播只标记不自动录**，点「预览」在网页里直接看直播画面，点「录这个」才开录。存的是主播的固定房间号（`live.douyin.com/房号`），她换第几场都能追到 |
 | 成品 | 列出输出目录里的 mp4，点 ▶ 直接在浏览器里播（支持拖动），也能删 |
 | 设置 | 每段时长、**单个成品满多少 MB 自动切**、收藏查询间隔、磁盘下限、默认清晰度、输出目录、要不要通知 |
 
@@ -55,18 +55,32 @@ bash stop.sh restart          # 重启
 | 磁盘不够 | 低于设置里的下限（默认 1500MB）自动暂停并提示 |
 | 服务重启 | 录制中的任务变成「已暂停」，去点继续 |
 
-## 六、Termux 的坑（重要）
+## 六、预览直播（收藏页）
+
+点收藏卡片上的「预览」，弹层里直接播这一场的画面，不用开抖音。
+
+- 后端 `POST /api/fav/preview {id,quality}` → 解析一次，把 **m3u8 地址**原样交给页面
+- **不经过本机转发**：抖音那两套 CDN（`pull-hls-*` / `pull-flv-*`）实测都回
+  `Access-Control-Allow-Origin: *`，而且不吃 UA/Referer，浏览器可以直接跨域拉
+- 播放器用 `vendor/hls.min.js`（hls.js 1.5.17，Apache-2.0），**首次点预览才按需加载**，
+  不拖慢首页；这场只给 flv 不给 m3u8 时会明说播不了
+- 默认走**标清**省流量（原画一路跑着 3~9 Mbps），点上面的档位切换，切完会记住
+- 取流那一下要解析主页 + reflow 两页，实测 6~20 秒，期间显示「正在取流…」
+- 流断了 / 地址过期 → 提示点「换链接重连」重新取一次；「录这个」直接按当前档位开录
+
+## 七、Termux 的坑（重要）
 
 1. **电池优化**：设置 → 电池 → Termux 不加限制 / 后台高耗电放行，否则一锁屏进程被冻，录制就停了。插着充电器最稳。
 2. `start.sh` 已经调 `termux-wake-lock`，但它只防休眠，防不了系统杀进程。
 3. 录原画竖屏一场两小时大概 6~8 GB，留意磁盘。
 
-## 七、命令行备用（网页打不开时）
+## 八、命令行备用（网页打不开时）
 
 ```sh
 curl -s -X POST localhost:8788/api/add  -d '{"url":"https://v.douyin.com/xxxx/","quality":"auto"}'
 curl -s -X POST localhost:8788/api/act  -d '{"id":"t123","act":"stop"}'     # pause / resume / del / retry
 curl -s localhost:8788/api/state | python3 -m json.tool
+curl -s -X POST localhost:8788/api/fav/preview -d '{"id":"f123","quality":"auto"}'   # 取预览地址
 ```
 
 单独试解析（不用起服务）：
@@ -75,12 +89,13 @@ curl -s localhost:8788/api/state | python3 -m json.tool
 python3 douyin.py "https://v.douyin.com/xxxx/"
 ```
 
-## 八、文件
+## 九、文件
 
 ```
-rec.py        主程序：网页 + 调度 + 录制 + 合成
-douyin.py     抖音直播解析（分享链接 → 各档 flv + 昵称 + 在播状态）
-index.html    页面     app.js  前端逻辑
+rec.py        主程序：网页 + 调度 + 录制 + 合成 + 预览取流
+douyin.py     抖音直播解析（分享链接 → 各档 flv/m3u8 + 昵称 + 在播状态）
+index.html    页面     app.js  前端逻辑（含预览播放器）
+vendor/       hls.min.js 预览用的播放器（第三方，Apache-2.0，推包时要一起带上）
 start.sh      起       stop.sh 停 / 状态
 data/         state.json 任务表 · segs/ 分片 · log.txt 日志
 ```

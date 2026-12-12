@@ -53,19 +53,27 @@ function taskCard(t){
 }
 function favCard(f){
   const d=document.createElement("div"); d.className="task";
+  const av = f.cover
+    ? `<img class="ava" src="${esc(f.cover)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(f.nick.slice(0,1))}${f.live?"":"|off"}">`
+    : `<div class="ava ${f.live?"":"off"}">${esc(f.nick.slice(0,1))}</div>`;
   d.innerHTML =
-    `<div class="th"><div class="ava ${f.live?"":"off"}">${esc(f.nick.slice(0,1))}</div>
+    `<div class="th">${av}
      <div class="tm"><div class="nm">${esc(f.nick)} ${f.live?'<span class="tag rec"><i></i>开播中</span>':'<span class="tag wait">没在播</span>'}</div>
      ${(f.title||f.note)?`<div class="ttl">${esc(f.title||f.note)}</div>`:""}
      <div class="sub">${ago(f.ago)}查过${f.web_rid?" · 房号 "+esc(f.web_rid)+" · 本场 "+esc(String(f.room_id||"").slice(-8)):f.room_id?" · 房间 "+esc(String(f.room_id).slice(-8)):""}</div></div></div>
-     <div class="tf"><div class="${f.live?"note warn":"note"}">${f.live?"点右边才真的开录":"没开播，等它自己查"}</div>
-     <button class="btn mini" data-a="rec">录这个</button>
+     <div class="tf"><div class="${f.live?"note warn":"note"}">${f.live?"先看一眼再决定录不录":"没开播，等它自己查"}</div>
+     <button class="btn mini${f.live?"":" gray"}" data-a="pv">预览</button>
+     <button class="btn mini blue" data-a="rec">录这个</button>
      <button class="btn mini gray" data-a="chk">查一次</button>
      <button class="btn mini ghost" data-a="del">删</button></div>`;
+  const im=d.querySelector("img.ava");
+  if(im) im.onerror=()=>{ const p=im.dataset.fb.split("|"); const o=document.createElement("div");
+    o.className="ava"+(p[1]?" off":""); o.textContent=p[0]; im.replaceWith(o); };
   d.querySelectorAll("button").forEach(b=>b.onclick=async()=>{
     b.disabled=true; const a=b.dataset.a;
     try{
-      if(a==="rec"){ await post("/api/fav/record",{id:f.id,quality:want}); toast("开录了"); go("rec"); }
+      if(a==="pv"){ openPreview(f); }
+      else if(a==="rec"){ await post("/api/fav/record",{id:f.id,quality:want}); toast("开录了"); go("rec"); }
       else if(a==="chk"){ await post("/api/fav/check",{id:f.id}); toast("查过了"); }
       else { await post("/api/fav/del",{id:f.id}); }
       refresh(); setTimeout(refresh,1500);
@@ -163,6 +171,87 @@ $("#fadd").onclick=async()=>{
   catch(e){ toast(e.message,1); }
   b.disabled=false; b.textContent="收藏";
 };
+/* ------------------------------------------------------------------ 预览直播 */
+let PV = null;                       // {hls, id, q}
+let pvq = "sd";                      // 预览默认标清（原画一路跑着很吃流量），点档位后会记住
+let hlsReady = null;
+function loadHls(){                  // 按需加载，不拖慢首页
+  if(hlsReady) return hlsReady;
+  hlsReady = new Promise((ok, no) => {
+    if(window.Hls) return ok(window.Hls);
+    const s = document.createElement("script");
+    s.src = "/vendor/hls.min.js"; s.onload = () => ok(window.Hls); s.onerror = () => no(new Error("播放器脚本没加载上"));
+    document.body.appendChild(s);
+  });
+  return hlsReady;
+}
+function pvTip(m, bad){ const t=$("#pvtip"); t.textContent=m||""; t.style.color=bad?"#FFB3C0":""; t.style.display=m?"":"none"; }
+function pvStop(){
+  if(PV && PV.hls){ try{ PV.hls.destroy(); }catch(e){} }
+  const v=$("#pvplayer"); if(v){ v.removeAttribute("src"); try{v.load();}catch(e){} }
+  PV = null;
+}
+function pvQues(p){
+  const box=$("#pvq"); box.innerHTML="";
+  (p.qualities||[]).forEach(([q,cn,kind])=>{
+    const b=document.createElement("div"); b.className="chip"+(q===p.q?" on":"");
+    b.textContent=cn+(kind==="hls"?"":" ·播不了");
+    b.onclick=()=>{ if(kind!=="hls") return toast("这一档只给了 flv，浏览器播不了"); pvq=q; pvPlay(p.id,q); };
+    box.appendChild(b);
+  });
+}
+async function pvPlay(id, quality){
+  const v=$("#pvplayer"); if(!v) return;
+  pvStop(); pvTip("正在取流…");
+  let p;
+  try{ p = await post("/api/fav/preview",{id:id,quality:quality||"auto"}); }
+  catch(e){ pvTip("取不到流："+e.message,1); return; }
+  if(!p.hls){ pvTip("这一场只给了 flv 地址，浏览器播不了；可以直接点「录这个」",1); return; }
+  let Hls;
+  try{ Hls = await loadHls(); }
+  catch(e){ pvTip("播放器没加载上（ vendor/hls.min.js 得跟服务一起推上去 ）",1); return; }
+  if(!Hls || !Hls.isSupported()){          // 少数安卓浏览器有原生 HLS，先试一下
+    if(v.canPlayType("application/vnd.apple.mpegurl")) v.src=p.hls;
+    else { pvTip("这个浏览器不支持在网页里播直播，换一个（或在抖音里看）",1); return; }
+  }else{
+    const h = new Hls({maxBufferLength:20, liveSyncDurationCount:2, manifestLoadingMaxRetry:2,
+                       fragLoadingMaxRetry:3, levelLoadingMaxRetry:2});
+    PV = {hls:h, id:id, q:quality || p.q || "auto"};
+    h.on(Hls.Events.ERROR,(ev,st)=>{
+      if(!st||!st.fatal) return;
+      try{ h.destroy(); }catch(e){}
+      if(PV) PV.hls=null;
+      pvTip("流断了（"+st.type+"）。直播地址带签名会过期，点「换链接重连」",1);
+    });
+    h.loadSource(p.hls); h.attachMedia(v);
+    h.on(Hls.Events.MANIFEST_PARSED,()=>{ pvTip(""); v.play().catch(()=>pvTip("浏览器拦了自动播放，点一下画面")); });
+  }
+  $("#pvnick").textContent=p.nick; $("#pvtitle").textContent=p.title||"";
+  $("#pvnote").textContent="当前 "+p.q_cn+" · 地址带签名，过期点右边重取";
+  p.q = p.q || quality; p.id = id; pvq = p.q || pvq; pvQues(p);
+  const cv=$("#pvcover"); if(cv) cv.style.display="none";
+}
+async function openPreview(f){
+  $("#pv").classList.add("on");
+  const cv=$("#pvcover");
+  if(cv){ cv.src=f.cover||""; cv.style.display=f.cover?"":"none"; }
+  $("#pvnick").textContent=f.nick; $("#pvtitle").textContent=f.title||"";
+  $("#pvq").innerHTML="";
+  if(!f.live) pvTip("这边记的是没在播，先试一下（可能刚开播还没查到）…",1);
+  else pvTip("正在取流…");
+  await pvPlay(f.id, pvq);
+}
+$("#pvclose").onclick=()=>{ pvStop(); $("#pv").classList.remove("on"); pvTip(""); };
+$("#pvreload").onclick=()=>{ if(PV) pvPlay(PV.id, PV.q); else toast("还没在播呢"); };
+$("#pvrec").onclick=async()=>{
+  if(!PV) return toast("先取到流再说",1);
+  try{ await post("/api/fav/record",{id:PV.id,quality:PV.q||want}); toast("开录了");
+       pvStop(); $("#pv").classList.remove("on"); go("rec"); refresh(); }
+  catch(e){ toast(e.message,1); }
+};
+$("#pvplayer").onclick=e=>{ const v=e.currentTarget; v.paused ? v.play().catch(()=>{}) : v.pause(); };
+document.addEventListener("keydown",e=>{ if(e.key==="Escape" && $("#pv").classList.contains("on")) $("#pvclose").click(); });
+
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{ e.preventDefault(); go(a.getAttribute("href").slice(1)); refresh(); });
 window.addEventListener("hashchange",()=>go(location.hash.replace("#","")||"rec"));
 chips(); go(page); refresh(); setInterval(refresh,3000);

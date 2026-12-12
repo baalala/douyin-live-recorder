@@ -41,6 +41,7 @@ box-shadow:0 5px 14px rgba(254,44,85,.25);flex:none}
 display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700}
 .ava.p{background:linear-gradient(140deg,#F59E0B,#B45309)}
 .ava.off{background:#222C44;color:var(--tx3)}
+img.ava{object-fit:cover;display:block}
 .tm{flex:1;min-width:0}
 .nm{font-size:14px;font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .tag{font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;letter-spacing:.4px}
@@ -84,6 +85,22 @@ nav a.on{color:var(--red)}nav a b{display:block;font-size:15px;margin-bottom:1px
 color:var(--tx);padding:9px 14px;border-radius:11px;font-size:12.5px;z-index:99;opacity:0;transition:.2s;pointer-events:none;max-width:88vw}
 #toast.on{opacity:1}#toast.bad{border-color:#43212E;color:#FFB3C0}
 .empty{font-size:12px;color:var(--tx3);text-align:center;padding:16px 0}
+/* 预览直播 */
+#pv.on{display:flex}
+#pv{display:none;position:fixed;inset:0;z-index:50;background:rgba(5,8,15,.985);flex-direction:column;padding:10px}
+#pv .pvbar{display:flex;align-items:center;gap:8px;color:var(--tx2);font-size:12px;padding:2px 2px 9px}
+#pv .pvbar b{color:var(--tx);font-size:14px;flex:none;max-width:34%}
+#pv .pvbar>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pv .x{border:0;background:#1B2334;color:var(--tx2);border-radius:9px;padding:7px 12px;font-size:13px;flex:none}
+#pv .wrap{flex:1;min-height:0;background:#000;border:1px solid var(--line);border-radius:14px;
+overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
+#pv video{width:100%;height:100%;object-fit:contain;background:#000}
+#pv .cover{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:.45}
+#pv .tip{position:absolute;left:0;right:0;bottom:0;padding:10px 12px;font-size:12px;color:#FFCDD6;
+background:linear-gradient(180deg,transparent,rgba(10,14,24,.9));text-align:center}
+#pv .pvq{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+#pv .pvfoot{display:flex;align-items:center;gap:8px;margin-top:9px}
+#pv .pvfoot .hint{flex:1}
 </style></head><body>
 <header>
   <h1>直播<b>录制</b>台</h1>
@@ -113,7 +130,7 @@ color:var(--tx);padding:9px 14px;border-radius:11px;font-size:12.5px;z-index:99;
   <div class="card">
     <div class="lb">粘贴这个主播的直播分享链接</div>
     <textarea id="furl" rows="2" placeholder="https://v.douyin.com/xxxx/"></textarea>
-    <div class="row"><div class="hint">每 <b id="favlb">5</b> 分钟自动查一次有没有开播</div>
+    <div class="row"><div class="hint">每 <b id="favlb">5</b> 分钟自动查一次有没有开播<br>开播了先点「预览」在网页里看一眼，不用开抖音</div>
       <button class="btn gray" id="fadd">收藏</button></div>
   </div>
   <div id="favs"></div>
@@ -139,5 +156,19 @@ color:var(--tx);padding:9px 14px;border-radius:11px;font-size:12.5px;z-index:99;
   <a href="#set"><b>⚙</b>设置</a>
 </nav>
 <div id="toast"></div>
+
+<div id="pv">
+  <div class="pvbar"><b id="pvnick">预览</b><span id="pvtitle"></span>
+    <button class="x" id="pvclose">关闭</button></div>
+  <div class="wrap">
+    <img id="pvcover" class="cover" alt="">
+    <video id="pvplayer" playsinline controls autoplay muted></video>
+    <div id="pvtip" class="tip">正在取流…</div>
+  </div>
+  <div class="pvq" id="pvq"></div>
+  <div class="pvfoot"><div class="hint" id="pvnote">预览默认标清省流量，点上面的档换</div>
+    <button class="btn mini blue" id="pvrec">录这个</button>
+    <button class="btn mini gray" id="pvreload">换链接重连</button></div>
+</div>
 <script src="app.js"></script>
 </body></html>

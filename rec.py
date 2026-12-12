@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
 import douyin
-from douyin import LiveError, QNAME, UA
+from douyin import LiveError, ORDER, QNAME, UA
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
@@ -32,7 +32,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.6"
+VERSION = "1.7"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -629,6 +629,8 @@ def check_fav(f, force=False):
     if info["nick"] and info["nick"] != "未知主播":
         f["nick"] = info["nick"]
     f["title"] = info.get("title") or ""
+    if info.get("cover"):
+        f["cover"] = info["cover"]
     if info.get("sec_uid"):
         f["sec_uid"] = info["sec_uid"]
     prev_room = f.get("room_id", "")
@@ -653,6 +655,45 @@ def check_fav(f, force=False):
     elif not f["live"] and was:
         log("▼ %s 下播了" % f["nick"])
     save()
+
+
+# ---------------------------------------------------------------- 预览直播
+def preview(fid, quality="auto"):
+    """取收藏主播这一场的播放地址，给网页上的「预览」用。
+
+    只解析、不开录、也不经过本机转发：抖音那两套 CDN（pull-hls-* / pull-flv-*）
+    实测都回 `Access-Control-Allow-Origin: *`，浏览器可以直接跨域拉，
+    所以页面拿 m3u8 交给 hls.js 播就行。地址带 expire，过期了点「换链接重连」重取。
+    """
+    f = next((x for x in DB["favs"] if x["id"] == fid), None)
+    if not f:
+        raise LiveError("收藏里没有这个")
+    info = douyin.resolve(f["url"])
+    if not info["live"]:
+        raise LiveError(info["reason"] or "%s 现在没在播" % f["nick"])
+    have = [q for q in ORDER if q in info["flv"] or q in info["hls"]]
+    order = ORDER if quality in ("", "auto") else [quality] + ORDER
+    pick = next((q for q in order if q in info["hls"]), None)
+    if not pick:                      # 这场只给了 flv，也照样报出去（页面会提示换个档）
+        pick = next((q for q in order if q in info["flv"]), None)
+    if not pick:
+        raise LiveError("这一场没吐出能播的地址")
+    if info.get("web_rid"):
+        f["web_rid"] = info["web_rid"]
+        f["url"] = douyin.home_url(info["web_rid"])
+    if info.get("room_id"):
+        f["room_id"] = info["room_id"]
+    if info.get("cover"):
+        f["cover"] = info["cover"]
+    f["title"] = info.get("title") or f.get("title", "")
+    f["live"] = True
+    save()
+    return {"nick": info["nick"] or f["nick"], "title": info.get("title", ""),
+            "q": pick, "q_cn": QNAME.get(pick, pick),
+            "hls": info["hls"].get(pick, ""), "flv": info["flv"].get(pick, ""),
+            "qualities": [[q, QNAME.get(q, q), "hls" if q in info["hls"] else "flv"]
+                          for q in have],
+            "room_id": info.get("room_id", ""), "page": info.get("page", "")}
 
 
 # ---------------------------------------------------------------- 操作入口
@@ -692,6 +733,7 @@ def add_fav(text):
          "url": douyin.home_url(wr) if wr else (
              douyin.reflow_url(info["room_id"]) if info.get("room_id") else url),
          "room_id": info.get("room_id", ""), "web_rid": wr,
+         "cover": info.get("cover", ""),
          "sec_uid": info.get("sec_uid", ""), "live": bool(info["live"]),
          "added": time.time(), "checked": time.time(), "note": ""}
     with L:
@@ -784,6 +826,7 @@ def view():
             "out": t.get("out", ""), "url": t["url"],
         })
     favs = [{"id": f["id"], "nick": f["nick"], "title": f.get("title", ""),
+             "cover": f.get("cover", ""),
              "room_id": f.get("room_id", ""), "web_rid": f.get("web_rid", ""),
              "live": f.get("live", False),
              "checked": f.get("checked", 0), "note": f.get("note", ""), "url": f["url"],
@@ -895,6 +938,8 @@ class Handler(BaseHTTPRequestHandler):
             self._static("index.html", "text/html; charset=utf-8")
         elif p == "/app.js":
             self._static("app.js", "application/javascript; charset=utf-8")
+        elif p == "/vendor/hls.min.js":
+            self._static("vendor/hls.min.js", "application/javascript; charset=utf-8")
         elif p == "/api/state":
             self._json(view())
         elif p == "/api/log":
@@ -939,6 +984,8 @@ class Handler(BaseHTTPRequestHandler):
                         self._json({"ok": True, "id": t["id"]})
                         return
                 raise LiveError("收藏里没有这个")
+            elif p == "/api/fav/preview":
+                self._json({"ok": True, **preview(b.get("id"), b.get("quality", "auto"))})
             elif p == "/api/conf":
                 with L:
                     for k in CONF_DEFAULT:
