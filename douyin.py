@@ -195,15 +195,87 @@ def reflow_url(room_id):
     return "https://webcast.amemv.com/douyin/webcast/reflow/%s" % room_id
 
 
+# -------------------------------------------------------- 主播主页（换场也能查）
+# 上面那个 reflow 地址里的房间号是**一场一个**的（欣馨子 12-12 这场是
+# 7718381372347403059，12-06 那场是另一个号），下播再开播就换新的，死盯着旧地址
+# 只会一直读到 status=4。而 live.douyin.com/{固定房间号} 的 SSR 永远指向她
+# **最新那一场**，不用登录也不用 a_bogus，所以判断"开播了没"得走这一页。
+def home_url(web_rid):
+    return "https://live.douyin.com/%s" % web_rid
+
+
+def web_rid_of(url):
+    """从 live.douyin.com/735643180422 这种地址里取主播的固定房间号。"""
+    m = re.search(r'live\.douyin\.com/(\d{6,20})', url or "")
+    if not m:
+        m = re.search(r'[?&]web_rid=(\d{6,20})', url or "")
+    return m.group(1) if m else ""
+
+
+def anchor_ids(page):
+    """reflow 页里主播的固定房间号和 sec_uid（这页是驼峰命名，主页是下划线）。"""
+    return _jstr(page, "webRid", 20), _jstr(page, "secUid", 100)
+
+
+def home_probe(url, timeout=25):
+    """查主播最新一场的状态。拿不到房间数据返回 None（页面被换成空壳/风控）。
+
+    注意 `roomInfo` 在这页里出现好几次（头一个是 store 的空壳 `roomInfo:{}`），
+    所以要逐个窗口试，直到同时抠到房间号和状态才算数。
+    """
+    wr = web_rid_of(url) or ((url or "").strip() if (url or "").strip().isdigit() else "")
+    if not wr:
+        return None
+    try:
+        _final, body = _fetch_page(home_url(wr), timeout)
+    except LiveError:
+        return None
+    for m in re.finditer("roomInfo", body):
+        win = body[m.start():m.start() + 9000]
+        rid = _jstr(win, "id_str", 20)
+        st = _jnum(win, "status")
+        if rid and st is not None:
+            return {"live": st == 2, "status": st, "room_id": rid,
+                    "web_rid": _jstr(win, "web_rid", 20) or wr,
+                    "nick": _jstr(win, "nickname", 40),
+                    "title": _jstr(win, "title", 80),
+                    "sec_uid": _jstr(win, "sec_uid", 100),
+                    "flv": {}, "hls": {}, "best": "", "cover": "",
+                    "page": home_url(wr), "ended": st != 2, "sure": True,
+                    "reason": "" if st == 2 else "主播没在播（状态 %s）" % st}
+    return None
+
+
+def fav_state(url, timeout=25):
+    """收藏轮询用的省流量版：知道固定房间号就只取主页那一页（一次请求），
+    不再多跑一遍 reflow 去抠流地址；主页被风控就退回完整解析。"""
+    if web_rid_of(url):
+        st = home_probe(url, timeout)
+        if st:
+            return st
+    return resolve(url, timeout)
+
+
 def resolve(url, timeout=25):
     """解析一次。返回 dict：
-        live(bool) nick title room_id flv{} hls{} best cover page
+        live(bool) nick title room_id web_rid sec_uid flv{} hls{} best cover page sure
     没在播 / 下播了 → live=False（能拿到房间号就照样带回来）。
+    sure=False 表示"这次没查到"（风控空壳页、探测本身失败），不能当成主播下播。
+    地址可以是分享短链、reflow/<这一场的房间号>，也可以是 live.douyin.com/<固定房间号>。
     """
     if not url.lower().startswith("http"):
         url = extract_url(url)
     if not url:
         raise LiveError("没找到链接，请粘贴抖音的直播分享内容")
+
+    # 给的是固定房间号（收藏里存的就是这种）：先查她最新那一场，别再拿旧场次说事
+    wr0 = web_rid_of(url)
+    if wr0:
+        st = home_probe(url, timeout)
+        if st and not st["live"]:
+            return st
+        if st:
+            url = reflow_url(st["room_id"])
 
     rid = ""
     m = re.search(r'/reflow/(\d{6,20})', url)
@@ -231,34 +303,42 @@ def resolve(url, timeout=25):
 
     nick, title, rid2, cover, status = _grab_text(body, rid)
     rid = rid or rid2
+    wr, sec = anchor_ids(body)
+    wr = wr or wr0
+    # 每个返回都带上主播的固定身份，收藏那边好把链接换成主页地址
+    who = {"web_rid": wr, "sec_uid": sec}
 
     ended = status not in (None, 2)
     if not flv and not hls:
         if not nick:
             nick = "未知主播"
-        return {"live": False, "nick": nick, "title": title, "room_id": rid,
-                "flv": {}, "hls": {}, "best": "", "cover": cover,
-                "page": final, "ended": ended,
-                "reason": "直播已结束" if ended else (
-                    "抖音没给页面内容，可能被限流了，过一分钟再试"
-                    if len(body) < 3000 else "这个直播间没在播")}
+        shell = len(body) < 3000
+        return dict({"live": False, "nick": nick, "title": title, "room_id": rid,
+                     "flv": {}, "hls": {}, "best": "", "cover": cover,
+                     "page": final, "ended": ended and not shell,
+                     # 空壳页不算"查到了没在播"，别让收藏把在播的主播误标成下播
+                     "sure": not shell,
+                     "reason": "直播已结束" if ended and not shell else (
+                         "抖音没给页面内容，可能被限流了，过一分钟再试"
+                         if shell else "这个直播间没在播")}, **who)
 
     have = [q for q in ORDER if q in flv] or [q for q in ORDER if q in hls]
     if ended:
-        return {"live": False, "nick": nick or "未知主播", "title": title,
-                "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
-                "cover": cover, "page": final, "ended": True,
-                "reason": "直播已结束（状态 %s）" % status}
+        return dict({"live": False, "nick": nick or "未知主播", "title": title,
+                     "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
+                     "cover": cover, "page": final, "ended": True, "sure": True,
+                     "reason": "直播已结束（状态 %s）" % status}, **who)
     # status 明确说在播就信它，别拿探测结果去推翻（探测抖一下就把人录到一半停掉更糟）；
     # 只有页面没给 status 的时候才实探一条流兜底。
     if status is None and not probe_live(flv or hls):
-        return {"live": False, "nick": nick or "未知主播", "title": title,
-                "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
-                "cover": cover, "page": final, "ended": True,
-                "reason": "直播已结束（流地址已失效）"}
-    return {"live": True, "nick": nick or "未知主播", "title": title,
-            "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
-            "cover": cover, "page": final, "ended": False, "reason": ""}
+        return dict({"live": False, "nick": nick or "未知主播", "title": title,
+                     "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
+                     "cover": cover, "page": final, "ended": False, "sure": False,
+                     "reason": "流地址探不通（可能刚下播，也可能只是探抖了一下）"}, **who)
+    return dict({"live": True, "nick": nick or "未知主播", "title": title,
+                 "room_id": rid, "flv": flv, "hls": hls, "best": have[0],
+                 "cover": cover, "page": final, "ended": False, "sure": True,
+                 "reason": ""}, **who)
 
 
 def pick_url(info, want="auto"):

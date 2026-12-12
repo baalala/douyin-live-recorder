@@ -57,7 +57,7 @@ function favCard(f){
     `<div class="th"><div class="ava ${f.live?"":"off"}">${esc(f.nick.slice(0,1))}</div>
      <div class="tm"><div class="nm">${esc(f.nick)} ${f.live?'<span class="tag rec"><i></i>开播中</span>':'<span class="tag wait">没在播</span>'}</div>
      ${(f.title||f.note)?`<div class="ttl">${esc(f.title||f.note)}</div>`:""}
-     <div class="sub">${ago(f.ago)}查过${f.room_id?" · 房间 "+esc(String(f.room_id).slice(-8)):""}</div></div></div>
+     <div class="sub">${ago(f.ago)}查过${f.web_rid?" · 房号 "+esc(f.web_rid)+" · 本场 "+esc(String(f.room_id||"").slice(-8)):f.room_id?" · 房间 "+esc(String(f.room_id).slice(-8)):""}</div></div></div>
      <div class="tf"><div class="${f.live?"note warn":"note"}">${f.live?"点右边才真的开录":"没开播，等它自己查"}</div>
      <button class="btn mini" data-a="rec">录这个</button>
      <button class="btn mini gray" data-a="chk">查一次</button>

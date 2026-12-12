@@ -32,7 +32,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.5"
+VERSION = "1.6"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -613,25 +613,43 @@ def fav_worker():
 
 
 def check_fav(f, force=False):
+    """查一次收藏主播。有固定房间号就走主播主页，她换第几场都能追到。"""
     f["checked"] = time.time()
     try:
-        info = douyin.resolve(f["url"])
+        info = douyin.fav_state(f["url"])
     except LiveError as e:
-        f["live"] = False
+        # 网络/限流这类失败不能写成"下播了"，状态原样留着，下一轮再查
         f["note"] = str(e)
+        return
+    if not info.get("sure", True):
+        f["note"] = info.get("reason") or "这次没查到，状态先不动"
+        save()
         return
     f["note"] = ""
     if info["nick"] and info["nick"] != "未知主播":
         f["nick"] = info["nick"]
     f["title"] = info.get("title") or ""
+    if info.get("sec_uid"):
+        f["sec_uid"] = info["sec_uid"]
+    prev_room = f.get("room_id", "")
+    wr = info.get("web_rid") or f.get("web_rid", "")
+    if wr:
+        f["web_rid"] = wr
+        # 存死这一场的 reflow 地址就是这次 bug 的根，换成主播主页
+        f["url"] = douyin.home_url(wr)
     if info.get("room_id"):
         f["room_id"] = info["room_id"]
-        f["url"] = douyin.reflow_url(info["room_id"])
+    elif not wr:
+        f["url"] = douyin.reflow_url(prev_room) if prev_room else f["url"]
     was = f.get("live")
     f["live"] = bool(info["live"])
     if f["live"] and not was:
-        log("▲ %s 开播了（%s）" % (f["nick"], QNAME.get(info["best"], info["best"])))
+        best = info.get("best") or ""
+        log("▲ %s 开播了%s" % (f["nick"],
+            "（%s）" % QNAME.get(best, best) if best else "（房间 %s）" % str(f.get("room_id", ""))[-8:]))
         notify("%s 开播了，去录制台点一下才开录" % f["nick"])
+    elif f["live"] and was and prev_room and f.get("room_id") and prev_room != f["room_id"]:
+        log("↻ %s 换了新场次（房间 %s）" % (f["nick"], str(f["room_id"])[-8:]))
     elif not f["live"] and was:
         log("▼ %s 下播了" % f["nick"])
     save()
@@ -664,12 +682,17 @@ def add_fav(text):
     if not url:
         raise LiveError("没找到链接")
     info = douyin.resolve(url)
+    wr = info.get("web_rid") or ""
     for f in DB["favs"]:
-        if f.get("room_id") and f["room_id"] == info.get("room_id") and info.get("room_id"):
+        same_wr = wr and f.get("web_rid") == wr
+        same_room = info.get("room_id") and f.get("room_id") == info["room_id"]
+        if same_wr or same_room:
             raise LiveError("已经收藏过 %s 了" % f["nick"])
     f = {"id": new_id("f"), "nick": info["nick"], "title": info.get("title", ""),
-         "url": douyin.reflow_url(info["room_id"]) if info.get("room_id") else url,
-         "room_id": info.get("room_id", ""), "live": bool(info["live"]),
+         "url": douyin.home_url(wr) if wr else (
+             douyin.reflow_url(info["room_id"]) if info.get("room_id") else url),
+         "room_id": info.get("room_id", ""), "web_rid": wr,
+         "sec_uid": info.get("sec_uid", ""), "live": bool(info["live"]),
          "added": time.time(), "checked": time.time(), "note": ""}
     with L:
         DB["favs"].insert(0, f)
@@ -761,7 +784,8 @@ def view():
             "out": t.get("out", ""), "url": t["url"],
         })
     favs = [{"id": f["id"], "nick": f["nick"], "title": f.get("title", ""),
-             "room_id": f.get("room_id", ""), "live": f.get("live", False),
+             "room_id": f.get("room_id", ""), "web_rid": f.get("web_rid", ""),
+             "live": f.get("live", False),
              "checked": f.get("checked", 0), "note": f.get("note", ""), "url": f["url"],
              "ago": int(time.time() - f.get("checked", time.time()))}
             for f in DB["favs"]]
