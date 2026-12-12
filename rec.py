@@ -672,7 +672,12 @@ def preview(fid, quality="auto"):
     if not info["live"]:
         raise LiveError(info["reason"] or "%s 现在没在播" % f["nick"])
     have = [q for q in ORDER if q in info["flv"] or q in info["hls"]]
-    order = ORDER if quality in ("", "auto") else [quality] + ORDER
+    # 预览要的档位没有时先往低找（省流量），低档也没有才往高走；录制那边仍旧用 pick_url
+    if quality in ORDER:
+        i = ORDER.index(quality)
+        order = ORDER[i:] + ORDER[:i]
+    else:
+        order = ORDER
     pick = next((q for q in order if q in info["hls"]), None)
     if not pick:                      # 这场只给了 flv，也照样报出去（页面会提示换个档）
         pick = next((q for q in order if q in info["flv"]), None)
