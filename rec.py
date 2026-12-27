@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""直播录制台 —— 跑在 Termux 上的抖音直播录制 + 网页管理
+"""直播录制台 —— 跑在 Termux 上的抖音 / 快手直播录制 + 网页管理
 
     bash start.sh          # 起服务
     http://127.0.0.1:8788  # 手机上打开；局域网用 http://<手机IP>:8788
 
-只吃标准库 + ffmpeg。分片录制：每段结束重新解析流地址（抖音的地址带签名会过期），
+只吃标准库 + ffmpeg。分片录制：每段结束重新解析流地址（两家的地址都带签名会过期），
 所以断流、换 CDN、录几小时都不会挂；暂停/断电最多丢最后一段。
 成品写满 part_mb（默认 1GB）会自动合成一个 mp4，并新建任务接着录下一段。
+平台由链接自己认（sources.py），任务/收藏里存 src，之后一路都按那个源解析。
 """
 import json
 import os
@@ -24,7 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
 import douyin
-from douyin import LiveError, ORDER, QNAME, UA
+import ks
+import sources
+from douyin import LiveError
+from sources import MODS as SRC
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
@@ -32,7 +36,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.7"
+VERSION = "1.8"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -175,6 +179,12 @@ def fmt_bytes(b):
 
 
 # ---------------------------------------------------------------- 录制核心
+def src_of(obj):
+    """这个任务/收藏归哪个平台管（老数据没 src 就按链接认，默认抖音）。"""
+    key = obj.get("src") or sources.which(obj.get("url", "")) or "douyin"
+    return SRC.get(key, douyin)
+
+
 def find(tid):
     for t in DB["tasks"]:
         if t["id"] == tid:
@@ -206,8 +216,9 @@ def task_bytes(t):
 
 
 def refresh_info(t, why="开录"):
-    """解析一次，把主播名/房间号/实际档位更新回来，并把链接固化成 reflow 地址。"""
-    info = douyin.resolve(t["url"])
+    """解析一次，把主播名/房间号/实际档位更新回来，并把链接固化成主播的固定地址。"""
+    m = src_of(t)
+    info = m.resolve(t["url"])
     if not info["live"]:
         raise LiveError(info["reason"] or "没在播", ended=bool(info.get("ended")))
     if info["nick"] and info["nick"] != "未知主播":
@@ -215,24 +226,29 @@ def refresh_info(t, why="开录"):
     t["title"] = info.get("title") or t.get("title") or ""
     if info.get("room_id"):
         t["room_id"] = info["room_id"]
-        t["url"] = douyin.reflow_url(info["room_id"])
+    if info.get("web_rid"):
+        t["web_rid"] = info["web_rid"]
+    fix = m.room_of(info)
+    if fix:
+        t["url"] = fix
     want = t["quality"]
-    # 连着几次拉不到流，自动降一档：移动网下原画经常顶不住
+    # 连着几次拉不到流就换一档：抖音是降清晰度，快手是换线路
     if want == "auto" and t.get("fail", 0) >= 2:
         cur = t.get("q_used", "")
-        if cur in douyin.ORDER:
-            i = douyin.ORDER.index(cur)
-            if i + 1 < len(douyin.ORDER):
-                want = douyin.ORDER[i + 1]
-                log("… %s 连续 %d 次取不到流，降到 %s 试试" %
-                    (t["nick"], t["fail"], QNAME.get(want, want)))
-    url, q = douyin.pick_url(info, want)
+        if cur in m.ORDER:
+            i = m.ORDER.index(cur)
+            if i + 1 < len(m.ORDER):
+                want = m.ORDER[i + 1]
+                log("… %s 连续 %d 次取不到流，换成 %s 试试" %
+                    (t["nick"], t["fail"], m.QNAME.get(want, want)))
+    url, q = m.pick_url(info, want)
     t["q_used"] = q
     return url
 
 
 def start_seg(t):
     now = time.time()
+    m = src_of(t)
     if t.get("next", 0) > now:
         return
     fm = free_mb()
@@ -268,7 +284,7 @@ def start_seg(t):
     path = os.path.join(d, "seg%04d.flv" % n)
     seg_sec = max(60, int(conf()["seg_minutes"]) * 60)
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
-           "-user_agent", UA, "-headers", "Referer: https://webcast.amemv.com/\r\n",
+           "-user_agent", m.UA, "-headers", "Referer: " + m.REFERER + "\r\n",
            "-rw_timeout", "30000000", "-reconnect", "1",
            "-reconnect_streamed", "1", "-reconnect_delay_max", "12",
            "-i", url, "-t", str(seg_sec), "-c", "copy", "-f", "flv", "-y", path]
@@ -285,7 +301,7 @@ def start_seg(t):
                     "seg_start": time.time(), "seg_sec": seg_sec,
                     "last_bytes": 0, "rate": 0, "at": now}
     log("● %s 第%d段 开始（%s，%.0f分钟/段）" %
-        (t["nick"], n, QNAME.get(t["q_used"], t["q_used"]), seg_sec / 60.0))
+        (t["nick"], n, m.QNAME.get(t["q_used"], t["q_used"]), seg_sec / 60.0))
 
 
 def probe_dur(path):
@@ -483,7 +499,7 @@ def step(t, now):
             if now - r.get("checked", r["seg_start"]) > 60:
                 r["checked"] = now
                 try:
-                    info = douyin.resolve(t["url"])
+                    info = src_of(t).resolve(t["url"])
                     if not info["live"]:
                         log("▼ %s 下播了（段中检测到），收尾合成" % t["nick"])
                         notify("%s 下播了，正在合成" % t["nick"])
@@ -566,7 +582,7 @@ def _split_part(t, why=""):
             DB["tasks"] = [x for x in DB["tasks"] if x["id"] != tid]
     # 还挂着别的手动任务时可能正在抢解析配额，失败一次就当还在播，让新任务自己退避重试
     try:
-        info = douyin.resolve(t["url"])
+        info = src_of(t).resolve(t["url"])
         live = bool(info.get("live"))
         reason = "" if live else (info.get("reason") or "主播已下播")
     except LiveError as e:
@@ -579,7 +595,9 @@ def _split_part(t, why=""):
         save()
         return None
     nt = {"id": new_id("t"), "url": t.get("url", ""),
+          "src": t.get("src", "douyin"),
           "room_id": t.get("room_id", ""), "nick": t["nick"],
+          "web_rid": t.get("web_rid", ""),
           "title": t.get("title", ""), "quality": t.get("quality", "auto"),
           "q_used": t.get("q_used", ""), "state": "rec",
           "created": time.time(), "started": time.time(),
@@ -615,8 +633,9 @@ def fav_worker():
 def check_fav(f, force=False):
     """查一次收藏主播。有固定房间号就走主播主页，她换第几场都能追到。"""
     f["checked"] = time.time()
+    m = src_of(f)
     try:
-        info = douyin.fav_state(f["url"])
+        info = m.fav_state(f["url"])
     except LiveError as e:
         # 网络/限流这类失败不能写成"下播了"，状态原样留着，下一轮再查
         f["note"] = str(e)
@@ -637,18 +656,18 @@ def check_fav(f, force=False):
     wr = info.get("web_rid") or f.get("web_rid", "")
     if wr:
         f["web_rid"] = wr
-        # 存死这一场的 reflow 地址就是这次 bug 的根，换成主播主页
-        f["url"] = douyin.home_url(wr)
+        # 存死这一场的地址就是那次 bug 的根，换成主播的固定地址
+        f["url"] = m.home_of(info) or f["url"]
     if info.get("room_id"):
         f["room_id"] = info["room_id"]
     elif not wr:
-        f["url"] = douyin.reflow_url(prev_room) if prev_room else f["url"]
+        f["url"] = m.room_of(info) if prev_room else f["url"]
     was = f.get("live")
     f["live"] = bool(info["live"])
     if f["live"] and not was:
         best = info.get("best") or ""
         log("▲ %s 开播了%s" % (f["nick"],
-            "（%s）" % QNAME.get(best, best) if best else "（房间 %s）" % str(f.get("room_id", ""))[-8:]))
+            "（%s）" % m.QNAME.get(best, best) if best else "（房间 %s）" % str(f.get("room_id", ""))[-8:]))
         notify("%s 开播了，去录制台点一下才开录" % f["nick"])
     elif f["live"] and was and prev_room and f.get("room_id") and prev_room != f["room_id"]:
         log("↻ %s 换了新场次（房间 %s）" % (f["nick"], str(f["room_id"])[-8:]))
@@ -668,16 +687,17 @@ def preview(fid, quality="auto"):
     f = next((x for x in DB["favs"] if x["id"] == fid), None)
     if not f:
         raise LiveError("收藏里没有这个")
-    info = douyin.resolve(f["url"])
+    m = src_of(f)
+    info = m.resolve(f["url"])
     if not info["live"]:
         raise LiveError(info["reason"] or "%s 现在没在播" % f["nick"])
-    have = [q for q in ORDER if q in info["flv"] or q in info["hls"]]
+    have = [q for q in m.ORDER if q in info["flv"] or q in info["hls"]]
     # 预览要的档位没有时先往低找（省流量），低档也没有才往高走；录制那边仍旧用 pick_url
-    if quality in ORDER:
-        i = ORDER.index(quality)
-        order = ORDER[i:] + ORDER[:i]
+    if quality in m.ORDER:
+        i = m.ORDER.index(quality)
+        order = m.ORDER[i:] + m.ORDER[:i]
     else:
-        order = ORDER
+        order = m.ORDER
     pick = next((q for q in order if q in info["hls"]), None)
     if not pick:                      # 这场只给了 flv，也照样报出去（页面会提示换个档）
         pick = next((q for q in order if q in info["flv"]), None)
@@ -685,7 +705,7 @@ def preview(fid, quality="auto"):
         raise LiveError("这一场没吐出能播的地址")
     if info.get("web_rid"):
         f["web_rid"] = info["web_rid"]
-        f["url"] = douyin.home_url(info["web_rid"])
+        f["url"] = m.home_of(info) or f["url"]
     if info.get("room_id"):
         f["room_id"] = info["room_id"]
     if info.get("cover"):
@@ -694,9 +714,9 @@ def preview(fid, quality="auto"):
     f["live"] = True
     save()
     return {"nick": info["nick"] or f["nick"], "title": info.get("title", ""),
-            "q": pick, "q_cn": QNAME.get(pick, pick),
+            "q": pick, "q_cn": m.QNAME.get(pick, pick),
             "hls": info["hls"].get(pick, ""), "flv": info["flv"].get(pick, ""),
-            "qualities": [[q, QNAME.get(q, q), "hls" if q in info["hls"] else "flv"]
+            "qualities": [[q, m.QNAME.get(q, q), "hls" if q in info["hls"] else "flv"]
                           for q in have],
             "room_id": info.get("room_id", ""), "page": info.get("page", "")}
 
@@ -705,45 +725,51 @@ def preview(fid, quality="auto"):
 def add_task(text, quality="auto"):
     url = text.strip() if text.strip().startswith("http") else douyin.extract_url(text)
     if not url:
-        raise LiveError("没找到链接，把抖音分享的那段话整段粘进来就行")
-    info = douyin.resolve(url)
+        raise LiveError("没找到链接，把直播分享的那段话整段粘进来就行")
+    key = sources.which(text) or sources.which(url) or "douyin"
+    m = SRC[key]
+    info = m.resolve(url)
     if not info["live"]:
         raise LiveError(info["reason"] or "这个直播间现在没在播")
-    _, q = douyin.pick_url(info, quality)
-    t = {"id": new_id("t"),
-         "url": douyin.reflow_url(info["room_id"]) if info.get("room_id") else url,
+    _, q = m.pick_url(info, quality)
+    t = {"id": new_id("t"), "src": key,
+         "url": m.room_of(info) or url,
          "room_id": info.get("room_id", ""), "nick": info["nick"],
+         "web_rid": info.get("web_rid", ""),
          "title": info.get("title", ""), "quality": quality, "q_used": q,
          "state": "rec", "created": time.time(), "started": time.time(),
          "segs": [], "bytes": 0, "fail": 0, "note": "", "next": 0, "part": 1}
     with L:
         DB["tasks"].insert(0, t)
-    log("＋ 新建：%s（%s）" % (t["nick"], QNAME.get(q, q)))
+    log("＋ 新建：%s（%s · %s）" % (t["nick"], sources.name(key), m.QNAME.get(q, q)))
     save()
     return t
 
 
 def add_fav(text):
+    key = sources.which(text) or "douyin"
     url = text.strip() if text.strip().startswith("http") else douyin.extract_url(text)
     if not url:
         raise LiveError("没找到链接")
-    info = douyin.resolve(url)
+    m = SRC[key]
+    info = m.resolve(url)
     wr = info.get("web_rid") or ""
     for f in DB["favs"]:
-        same_wr = wr and f.get("web_rid") == wr
+        same_wr = wr and f.get("web_rid") == wr and f.get("src", "douyin") == key
         same_room = info.get("room_id") and f.get("room_id") == info["room_id"]
         if same_wr or same_room:
             raise LiveError("已经收藏过 %s 了" % f["nick"])
-    f = {"id": new_id("f"), "nick": info["nick"], "title": info.get("title", ""),
-         "url": douyin.home_url(wr) if wr else (
-             douyin.reflow_url(info["room_id"]) if info.get("room_id") else url),
+    f = {"id": new_id("f"), "src": key, "nick": info["nick"],
+         "title": info.get("title", ""),
+         "url": m.home_of(info) or (m.room_of(info) or url),
          "room_id": info.get("room_id", ""), "web_rid": wr,
          "cover": info.get("cover", ""),
          "sec_uid": info.get("sec_uid", ""), "live": bool(info["live"]),
          "added": time.time(), "checked": time.time(), "note": ""}
     with L:
         DB["favs"].insert(0, f)
-    log("☆ 收藏：%s（%s）" % (f["nick"], "在播" if f["live"] else "没在播"))
+    log("☆ 收藏：%s（%s · %s）" % (f["nick"], sources.name(key),
+                                  "在播" if f["live"] else "没在播"))
     save()
     return f
 
@@ -815,10 +841,14 @@ def view():
     tasks = []
     for t in DB["tasks"]:
         r = RUN.get(t["id"])
+        m = src_of(t)
+        key = t.get("src", "douyin")
         tasks.append({
             "id": t["id"], "nick": t["nick"], "title": t.get("title", ""),
+            "src": key, "src_cn": sources.name(key),
             "state": t["state"], "state_cn": STATE_CN.get(t["state"], t["state"]),
-            "quality": t["quality"], "q_used": QNAME.get(t.get("q_used", ""), t.get("q_used", "")),
+            "quality": t["quality"],
+            "q_used": m.QNAME.get(t.get("q_used", ""), t.get("q_used", "")),
             "dur": int(task_dur(t)), "dur_s": fmt_dur(task_dur(t)),
             "bytes": task_bytes(t), "bytes_s": fmt_bytes(task_bytes(t)),
             "segs": len(t["segs"]), "note": t.get("note", ""),
@@ -831,6 +861,7 @@ def view():
             "out": t.get("out", ""), "url": t["url"],
         })
     favs = [{"id": f["id"], "nick": f["nick"], "title": f.get("title", ""),
+             "src": f.get("src", "douyin"), "src_cn": sources.name(f.get("src", "douyin")),
              "cover": f.get("cover", ""),
              "room_id": f.get("room_id", ""), "web_rid": f.get("web_rid", ""),
              "live": f.get("live", False),
@@ -839,7 +870,7 @@ def view():
             for f in DB["favs"]]
     files, out = file_list()
     return {"version": VERSION, "tasks": tasks, "favs": favs, "files": files,
-            "log": list(LOGQ)[-60:], "conf": conf(),
+            "log": list(LOGQ)[-60:], "conf": conf(), "sources": sources.table(),
             "disk": {"free_mb": free_mb(), "out_dir": out},
             "now": time.time()}
 

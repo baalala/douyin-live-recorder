@@ -24,6 +24,10 @@ color:var(--tx);font-size:13px;font-family:ui-monospace,monospace;width:100%}
 input:focus,textarea:focus{outline:none;border-color:var(--blue)}
 textarea{resize:vertical;line-height:1.5}
 .chips{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.cbar{display:flex;align-items:flex-start;gap:8px;margin-top:10px}
+.cbar .chips{margin-top:0;flex:1}
+.srcn{font-size:11px;padding:6px 8px;border-radius:8px;background:#0D1220;border:1px solid var(--line);color:var(--tx3);flex:none}
+.srcb{font-size:10px;padding:1px 5px;border-radius:5px;background:rgba(255,138,0,.18);color:#FFC24A;font-weight:700;vertical-align:2px;margin-left:2px}
 .chip{font-size:12px;padding:6px 10px;border-radius:9px;background:#0D1220;border:1px solid var(--line);color:var(--tx2)}
 .chip.on{background:rgba(63,134,255,.16);border-color:var(--blue);color:#9EC5FF;font-weight:600}
 .row{display:flex;align-items:center;justify-content:space-between;margin-top:11px;gap:9px}
@@ -111,9 +115,9 @@ background:linear-gradient(180deg,transparent,rgba(10,14,24,.9));text-align:cent
 <div id="page-rec" class="page">
   <div class="sec">新增录制<span></span></div>
   <div class="card">
-    <div class="lb">粘贴抖音直播分享链接（整段文案也行）</div>
-    <textarea id="url" rows="2" placeholder="https://v.douyin.com/xxxx/"></textarea>
-    <div class="chips" id="qchips"></div>
+    <div class="lb">粘贴抖音 / 快手直播分享链接（整段文案也行，自动认平台）</div>
+    <textarea id="url" rows="2" placeholder="https://v.douyin.com/xxxx/ 或 https://v.kuaishou.com/xxxx"></textarea>
+    <div class="cbar"><span class="srcn" id="qsrc">抖音</span><div class="chips" id="qchips"></div></div>
     <div class="row">
       <div class="hint">存到 <b id="outdir">…</b><br>每 <b id="seglb">10</b> 分钟一段，段末自动换新地址<br>满 <b id="partlb">1.0 GB</b> 自动合成成品，再新建任务接着录</div>
       <button class="btn" id="go">开始录制</button>
@@ -128,9 +132,9 @@ background:linear-gradient(180deg,transparent,rgba(10,14,24,.9));text-align:cent
 <div id="page-fav" class="page hide">
   <div class="sec">收藏主播 · 开播只标记，录不录你说了算<span></span></div>
   <div class="card">
-    <div class="lb">粘贴这个主播的直播分享链接</div>
-    <textarea id="furl" rows="2" placeholder="https://v.douyin.com/xxxx/"></textarea>
-    <div class="row"><div class="hint">每 <b id="favlb">5</b> 分钟自动查一次有没有开播<br>开播了先点「预览」在网页里看一眼，不用开抖音</div>
+    <div class="lb">粘贴这个主播的直播分享链接（抖音、快手都行）</div>
+    <textarea id="furl" rows="2" placeholder="https://v.douyin.com/xxxx/ 或 https://v.kuaishou.com/xxxx"></textarea>
+    <div class="row"><div class="hint">每 <b id="favlb">5</b> 分钟自动查一次有没有开播<br>开播了先点「预览」在网页里看一眼，不用开 App</div>
       <button class="btn gray" id="fadd">收藏</button></div>
   </div>
   <div id="favs"></div>

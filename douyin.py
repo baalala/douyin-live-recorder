@@ -204,6 +204,17 @@ def home_url(web_rid):
     return "https://live.douyin.com/%s" % web_rid
 
 
+def room_of(info):
+    """任务该存的地址：这一场的 reflow 页。"""
+    return reflow_url(info["room_id"]) if info.get("room_id") else (info.get("page") or "")
+
+
+def home_of(info):
+    """主播的固定地址（收藏存这个）：知道 web_rid 就存主播主页。"""
+    wr = info.get("web_rid") or ""
+    return home_url(wr) if wr else room_of(info)
+
+
 def web_rid_of(url):
     """从 live.douyin.com/735643180422 这种地址里取主播的固定房间号。"""
     m = re.search(r'live\.douyin\.com/(\d{6,20})', url or "")

@@ -1,5 +1,9 @@
-const Q = [["auto","自动最高"],["or4","原画"],["uhd","超清"],["hd","高清"],["sd","标清"],["ld","流畅"],["md","极速"]];
-let S = null, want = "auto", page = location.hash.replace("#","") || "rec", tt;
+const QDY = [["auto","自动最高"],["or4","原画"],["uhd","超清"],["hd","高清"],["sd","标清"],["ld","流畅"],["md","极速"]];
+const QKS = [["auto","自动"],["flv","FLV直连"],["hls","HLS备用"]];
+let SRCQ = {douyin:QDY, ks:QKS};        // 服务端 /api/state 里的 sources 会覆盖这份
+function sniff(s){ return /kuaishou\.com|chenzhongtech\.com|kwai|yximgs\.com|gifshow\.com|ksapisrv/i.test(s||"") ? "ks" : "douyin"; }
+let S = null, want = "auto", src = "douyin", page = location.hash.replace("#","") || "rec", tt;
+const Q = () => SRCQ[src] || QDY;
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -22,8 +26,24 @@ function tag(t){
 }
 function chips(){
   const c=$("#qchips"); c.innerHTML="";
-  Q.forEach(([k,n])=>{ const b=document.createElement("div"); b.className="chip"+(k===want?" on":""); b.textContent=n;
+  Q().forEach(([k,n])=>{ const b=document.createElement("div"); b.className="chip"+(k===want?" on":""); b.textContent=n;
     b.onclick=()=>{ want=k; chips(); }; c.appendChild(b); });
+  const t=$("#qsrc"); if(t) t.textContent = src==="ks" ? "快手 · 只有一档，选的是线路" : "抖音";
+}
+function setSrc(k){                       // 粘的链接换了平台，档位行跟着换
+  if(k===src) return;
+  src=k;
+  if(!Q().some(q=>q[0]===want)) want="auto";
+  chips();
+}
+function q_opts(){                        // 设置里的默认清晰度：两家分开展
+  let s = `<option value="auto">自动（各平台最高）</option>`;
+  ["douyin","ks"].forEach(k=>{
+    const cn = (S && S.sources && S.sources[k]) ? S.sources[k].cn : (k==="ks"?"快手":"抖音");
+    const list = (SRCQ[k]||[]).filter(q=>q[0]!=="auto");
+    if(list.length) s += `<optgroup label="${cn}">${list.map(q=>`<option value="${q[0]}">${q[1]}</option>`).join("")}</optgroup>`;
+  });
+  return s;
 }
 function taskCard(t){
   const d=document.createElement("div"); d.className="task"+((t.state==="rec"&&t.live)?" live":"");
@@ -33,9 +53,10 @@ function taskCard(t){
               done:[["del","删除","ghost"]], ending:[], starting:[]}[t.state]||[];
   const nc = t.state==="failed" ? "note err" : (/暂停|磁盘|下播|记得/.test(t.note||"") ? "note warn" : "note");
   const nt = t.note || (t.state==="rec"&&t.live ? "断流会自动重连" : t.state==="done" ? "已存到下载目录" : t.state==="rec" ? "正在解析流地址…" : "");
+  const sb = t.src && t.src!=="douyin" ? `<span class="srcb">${esc(t.src_cn||"快手")}</span>` : "";
   d.innerHTML =
     `<div class="th"><div class="ava ${t.state==="paused"?"p":t.state==="rec"?"":"off"}">${esc(t.nick.slice(0,1))}</div>
-     <div class="tm"><div class="nm">${esc(t.nick)} ${tag(t)}</div>
+     <div class="tm"><div class="nm">${esc(t.nick)} ${sb}${tag(t)}</div>
      <div class="ttl">${esc(t.title||"（这场没写标题）")}</div>
      <div class="sub">${hm(t.started)} 开始 · 第 ${t.segs+1} 片 · ${esc(t.q_used||"—")}${t.rate_s?" · "+esc(t.rate_s):""}${t.part>1?" · 成品"+t.part:""}</div></div></div>
      <div class="stats"><div class="st"><em>${esc(t.dur_s)}</em><small>已录时长</small></div>
@@ -56,11 +77,15 @@ function favCard(f){
   const av = f.cover
     ? `<img class="ava" src="${esc(f.cover)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(f.nick.slice(0,1))}${f.live?"":"|off"}">`
     : `<div class="ava ${f.live?"":"off"}">${esc(f.nick.slice(0,1))}</div>`;
+  const sb = f.src && f.src!=="douyin" ? `<span class="srcb">${esc(f.src_cn||"快手")}</span>` : "";
+  const rid = f.src==="ks"
+    ? (f.web_rid?" · 快手号 "+esc(f.web_rid)+(f.room_id?" · 本场 "+esc(f.room_id):""):"")
+    : (f.web_rid?" · 房号 "+esc(f.web_rid)+" · 本场 "+esc(String(f.room_id||"").slice(-8)):f.room_id?" · 房间 "+esc(String(f.room_id).slice(-8)):"");
   d.innerHTML =
     `<div class="th">${av}
-     <div class="tm"><div class="nm">${esc(f.nick)} ${f.live?'<span class="tag rec"><i></i>开播中</span>':'<span class="tag wait">没在播</span>'}</div>
+     <div class="tm"><div class="nm">${esc(f.nick)} ${sb}${f.live?'<span class="tag rec"><i></i>开播中</span>':'<span class="tag wait">没在播</span>'}</div>
      ${(f.title||f.note)?`<div class="ttl">${esc(f.title||f.note)}</div>`:""}
-     <div class="sub">${ago(f.ago)}查过${f.web_rid?" · 房号 "+esc(f.web_rid)+" · 本场 "+esc(String(f.room_id||"").slice(-8)):f.room_id?" · 房间 "+esc(String(f.room_id).slice(-8)):""}</div></div></div>
+     <div class="sub">${ago(f.ago)}查过${rid}</div></div></div>
      <div class="tf"><div class="${f.live?"note warn":"note"}">${f.live?"先看一眼再决定录不录":"没开播，等它自己查"}</div>
      <button class="btn mini${f.live?"":" gray"}" data-a="pv">预览</button>
      <button class="btn mini blue" data-a="rec">录这个</button>
@@ -104,7 +129,7 @@ function renderSet(){
      <div class="set"><label>收藏查询间隔（分钟）</label><input data-k="fav_minutes" type="number" min="1" value="${c.fav_minutes}"></div>
      <div class="set"><label>磁盘低于多少 MB 就停</label><input data-k="min_free_mb" type="number" min="100" value="${c.min_free_mb}"></div>
      <div class="set"><label>单个成品满多少 MB 就切新的（0 不切）</label><input data-k="part_mb" type="number" min="0" value="${c.part_mb}"></div>
-     <div class="set"><label>默认清晰度</label><select data-k="quality">${Q.map(q=>`<option value="${q[0]}">${q[1]}</option>`).join("")}</select></div>
+     <div class="set"><label>默认清晰度</label><select data-k="quality">${q_opts()}</select></div>
      <div class="set"><label>输出目录（留空自动）</label><input data-k="out_dir" value="${esc(c.out_dir)}"></div>
      <div class="set"><label>录完保留分片（默认删）</label><button class="sw ${c.keep_segs?"on":""}" data-k="keep_segs"></button></div>
      <div class="set"><label>开播 / 录完时通知</label><button class="sw ${c.notify?"on":""}" data-k="notify"></button></div>
@@ -124,6 +149,8 @@ function renderSet(){
 }
 function render(){
   if(!S) return;
+  if(S.sources){ Object.keys(S.sources).forEach(k=>{   // 档位表以服务端为准
+    SRCQ[k] = [["auto", k==="ks"?"自动":"自动最高"]].concat((S.sources[k].qualities||[]).filter(q=>q[0]!=="auto")); }); }
   $("#hpill").textContent="● 运行中"; $("#hpill").className="pill ok";
   const fm=S.disk.free_mb;
   $("#dpill").textContent="剩余 "+(fm>1024?(fm/1024).toFixed(1)+"G":fm+"M");
@@ -157,17 +184,18 @@ async function refresh(){
   try{ const r=await fetch("/api/state?t="+Date.now()); S=await r.json(); render(); }
   catch(e){ $("#hpill").textContent="● 连不上"; $("#hpill").className="pill bad"; }
 }
+["#url","#furl"].forEach(s=>{ const el=$(s); if(el) el.addEventListener("input",()=>setSrc(sniff(el.value))); });
 $("#go").onclick=async()=>{
   const u=$("#url").value.trim(); if(!u) return toast("先粘链接",1);
   const b=$("#go"); b.disabled=true; b.textContent="解析中…";
-  try{ await post("/api/add",{url:u,quality:want}); toast("开录了"); $("#url").value=""; refresh(); setTimeout(refresh,2500); }
+  try{ await post("/api/add",{url:u,quality:want}); toast("开录了"); $("#url").value=""; setSrc("douyin"); refresh(); setTimeout(refresh,2500); }
   catch(e){ toast(e.message,1); }
   b.disabled=false; b.textContent="开始录制";
 };
 $("#fadd").onclick=async()=>{
   const u=$("#furl").value.trim(); if(!u) return toast("先粘链接",1);
   const b=$("#fadd"); b.disabled=true; b.textContent="解析中…";
-  try{ await post("/api/fav/add",{url:u}); toast("收藏好了"); $("#furl").value=""; refresh(); }
+  try{ await post("/api/fav/add",{url:u}); toast("收藏好了"); $("#furl").value=""; setSrc("douyin"); refresh(); }
   catch(e){ toast(e.message,1); }
   b.disabled=false; b.textContent="收藏";
 };
