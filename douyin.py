@@ -274,8 +274,8 @@ def resolve(url, timeout=25):
     sure=False 表示"这次没查到"（风控空壳页、探测本身失败），不能当成主播下播。
     地址可以是分享短链、reflow/<这一场的房间号>，也可以是 live.douyin.com/<固定房间号>。
     """
-    if not url.lower().startswith("http"):
-        url = extract_url(url)
+    # 同上：链接在文案开头时以前会整段当 URL 丢给 curl，这里一律先抠链接
+    url = extract_url(url) or (url or "").strip()
     if not url:
         raise LiveError("没找到链接，请粘贴抖音的直播分享内容")
 

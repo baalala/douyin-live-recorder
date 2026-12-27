@@ -180,8 +180,8 @@ def resolve(url, timeout=25):
         live nick title room_id web_rid sec_uid flv{} hls{} best cover page sure
     room_id 是这一场的 liveStreamId（每场都变），web_rid 是主播快手号（不变）。
     """
-    if not (url or "").strip().lower().startswith("http"):
-        url = extract_url(url)
+    # 她粘的通常是整段分享文案，链接可能在开头也可能在中间，一律先抠出来
+    url = extract_url(url) or (url or "").strip()
     if not url:
         raise LiveError("没找到链接，把快手分享的那段话整段粘进来就行")
 

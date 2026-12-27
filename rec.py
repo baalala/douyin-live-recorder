@@ -723,7 +723,7 @@ def preview(fid, quality="auto"):
 
 # ---------------------------------------------------------------- 操作入口
 def add_task(text, quality="auto"):
-    url = text.strip() if text.strip().startswith("http") else douyin.extract_url(text)
+    url = douyin.extract_url(text) or text.strip()
     if not url:
         raise LiveError("没找到链接，把直播分享的那段话整段粘进来就行")
     key = sources.which(text) or sources.which(url) or "douyin"
@@ -748,7 +748,7 @@ def add_task(text, quality="auto"):
 
 def add_fav(text):
     key = sources.which(text) or "douyin"
-    url = text.strip() if text.strip().startswith("http") else douyin.extract_url(text)
+    url = douyin.extract_url(text) or text.strip()
     if not url:
         raise LiveError("没找到链接")
     m = SRC[key]
