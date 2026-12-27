@@ -20,7 +20,7 @@ function dur(sec){ if(!sec) return "—"; const h=Math.floor(sec/3600),m=Math.fl
 function tag(t){
   if(t.state==="rec") return t.live ? '<span class="tag rec"><i></i>REC</span>' : '<span class="tag wait">准备中</span>';
   if(t.state==="paused") return '<span class="tag paus">‖ 已暂停</span>';
-  if(t.state==="done") return '<span class="tag done">✓ 已完成</span>';
+  if(t.state==="done") return '<span class="tag ok">✓ 已完成</span>';
   if(t.state==="ending") return '<span class="tag wait">合成中</span>';
   return '<span class="tag bad">! 出错了</span>';
 }
