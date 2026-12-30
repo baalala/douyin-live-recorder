@@ -36,7 +36,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.8"
+VERSION = "1.9"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -500,7 +500,11 @@ def step(t, now):
                 r["checked"] = now
                 try:
                     info = src_of(t).resolve(t["url"])
-                    if not info["live"]:
+                    if not info["live"] and not info.get("sure", True):
+                        # 只是这一回没查到（限流/壳页），别把还在播的掐掉
+                        log("… %s 段中检测没查到（%s），先继续录" %
+                            (t["nick"], info.get("reason") or "无原因"), echo=False)
+                    elif not info["live"]:
                         log("▼ %s 下播了（段中检测到），收尾合成" % t["nick"])
                         notify("%s 下播了，正在合成" % t["nick"])
                         kill_seg(t["id"])
@@ -584,7 +588,10 @@ def _split_part(t, why=""):
     try:
         info = src_of(t).resolve(t["url"])
         live = bool(info.get("live"))
-        reason = "" if live else (info.get("reason") or "主播已下播")
+        if not live and not info.get("sure", True):
+            live, reason = True, ""      # 只是这次没查到，照样新建任务接着录
+        else:
+            reason = "" if live else (info.get("reason") or "主播已下播")
     except LiveError as e:
         live, reason = True, ""
         log("… %s 分段后确认状态失败（%s），先接着录，失败了会自动退避" % (t["nick"], e),

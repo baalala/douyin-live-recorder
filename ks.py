@@ -16,7 +16,10 @@
     1) 快手 H5 只给**一档**清晰度（这场 608x1280 / 1.5Mbps），没有原画/超清那排档位，
        所以这里的"档位"其实是**线路**：flv 直连 / hls 备用；
     2) 分享链接里每场都变的 shareObjectId **不是必需的**，页面认的是路径里的快手号，
-       所以收藏能存成主播的固定地址，她换第几场都追得到。
+       所以收藏能存成主播的固定地址，她换第几场都追得到；
+    3) 快手按 cookie 里的 **did（设备号）** 决定给不给数据：同一个 did 请求太猛会被标记，
+       之后只回一个没有直播数据的壳页（200 / 95KB，看着像正常页）。所以 did 自己造，
+       认出壳页就换新号重试，别死等"过一分钟再试"。
 
 对外接口和 douyin.py 对齐：resolve() / pick_url() / fav_state() / home_of() / room_of()
 """
@@ -24,6 +27,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 
 from douyin import LiveError, extract_url  # LiveError 全项目只用一个类型，好接 except
@@ -41,6 +45,64 @@ ORDER = [q for q, _ in QUALITY]
 CKJAR = os.path.expanduser("~/.cache/ks_did.txt")
 # 主播的固定房间地址：/fw/live/<快手号>，带上分享 token 才会 SSR 出流地址
 LIVE_PATH = "https://%s/fw/live/" % HOST
+
+# 快手认设备号（cookie 里的 did）。12-30 那次"取不到流"就是这个 did 被风控标记了：
+# 带着它请求，页面照样 200、照样 95KB，只是 INIT_STATE 里只剩 startup 和 share 两个键，
+# 没有 /rest/k/live/ 那段直播数据 —— 换一个新 did 立刻就有货（kuaishou.com 那个没被标记）。
+# 所以这里自己造 did，认出壳页就换号重试。
+ROTATE_GAP = 20          # 秒：全局换号的最小间隔，几路同时挂了也别互相抢着换
+_RLOCK = threading.Lock()
+_last_rot = [0.0]
+_rot_n = [0]
+
+
+def _new_did():
+    return "web_" + os.urandom(16).hex()
+
+
+def _seed_jar(force=False):
+    """jar 里没有 did 就自己写一个；force 就换两个全新的"""
+    if not force and os.path.exists(CKJAR):
+        try:
+            if "\tdid\t" in open(CKJAR, encoding="utf-8", errors="ignore").read():
+                return
+        except Exception:
+            pass
+    now = int(time.time())
+    exp = now + 3600 * 24 * 365
+    rows = ["# Netscape HTTP Cookie File\n"]
+    for dom in ("." + HOST, ".kuaishou.com"):
+        rows.append("%s\tTRUE\t/\tFALSE\t%d\tdidv\t%d000\n" % (dom, exp, now))
+        rows.append("%s\tTRUE\t/\tFALSE\t%d\tdid\t%s\n" % (dom, exp, _new_did()))
+    d = os.path.dirname(CKJAR)
+    try:
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        tmp = "%s.tmp%d" % (CKJAR, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("".join(rows))
+        os.replace(tmp, CKJAR)
+    except Exception:
+        pass
+
+
+def _rotate():
+    """换设备号。刚刚才换过就返回 False（让调用方等一下再试，别白烧号）"""
+    with _RLOCK:
+        now = time.time()
+        if now - _last_rot[0] < ROTATE_GAP:
+            return False
+        _last_rot[0] = now
+        _rot_n[0] += 1
+        _seed_jar(force=True)
+        return True
+
+
+def _has_data(body):
+    """页面里到底有没有直播间那段数据。在播/已下播都算有（已下播带 liveEndStyle），
+    只有壳页才是三样都没有。"""
+    return ("liveStreamId" in body or "liveEndStyle" in body
+            or "webSocketAddresses" in body)
 
 
 def _curl(url, timeout=25):
@@ -70,14 +132,18 @@ def _curl(url, timeout=25):
 
 
 def _fetch_page(url, timeout=25, tries=3):
-    """快手偶尔也回一个没数据的壳页，带 cookie 再跳一次就有货。"""
+    """抓页面。回的是壳页（设备号被标记了）就换个 did 再来一次。
+
+    注意别再拿"有 INIT_STATE 且够长"当有货：壳页也带 INIT_STATE、也有 95KB。"""
+    _seed_jar()
     final, body = "", ""
     for i in range(tries):
         final, body = _curl(url, timeout)
-        if "liveStreamId" in body or ("INIT_STATE" in body and len(body) > 60000):
+        if _has_data(body):
             return final, body
         if i < tries - 1:
-            time.sleep(1.5)
+            if not _rotate():
+                time.sleep(1.5)
     return final, body
 
 
@@ -185,7 +251,9 @@ def resolve(url, timeout=25):
     if not url:
         raise LiveError("没找到链接，把快手分享的那段话整段粘进来就行")
 
+    rot0 = _rot_n[0]
     final, page = _fetch_page(url, timeout)
+    tried = "（已经换过设备号了）" if _rot_n[0] > rot0 else ""
     kw = _kwai(final) or _kwai(url)
     tk = _token(final) or _token(url)
     who = {"web_rid": kw, "share_token": tk, "sec_uid": ""}
@@ -224,7 +292,7 @@ def resolve(url, timeout=25):
         # 整页没直播数据：多半是被风控回了壳页，不能当成"主播下播了"
         return dict(blank, live=False, nick=nick or "未知主播",
                     ended=False, sure=False,
-                    reason="快手没给页面内容，可能被限流了，过一分钟再试", **who)
+                    reason="快手没给页面内容%s，多半是被限流了，过一分钟再试" % tried, **who)
 
     if not isinstance(ls, dict) or not ls:
         return dict(blank, live=False, nick=nick or "未知主播", ended=True, sure=True,
