@@ -36,7 +36,7 @@ SEGDIR = os.path.join(DATA, "segs")
 STATE_F = os.path.join(DATA, "state.json")
 LOG_F = os.path.join(DATA, "log.txt")
 ERR_F = os.path.join(DATA, "ffmpeg.txt")
-VERSION = "1.9"
+VERSION = "1.10"
 
 MB = 1024 * 1024
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"

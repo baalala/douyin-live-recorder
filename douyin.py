@@ -83,11 +83,18 @@ def _curl(url, timeout=25):
 
 
 FLV_RE = re.compile(r'https?://pull-[^"\'\s\\]*?stream-\d+_([a-z0-9]+)\.flv\?[^"\'\s\\]*')
-HLS_RE = re.compile(r'https?://pull-[^"\'\s\\]*?stream-\d+_([a-z0-9]+)\.m3u8\?[^"\'\s\\]*')
+# HLS 有两种写法：.../<q>.m3u8 和 .../<q>/playlist.m3u8（12-30 菲菲公主那场全是后者，
+# 老的只认 .m3u8 直接抠空，网页预览就变成"这一档只给了 flv"）
+HLS_RE = re.compile(
+    r'https?://pull-[^"\'\s\\]*?stream-\d+_([a-z0-9]+)(?:/[^"\'\s\\?]+)?\.m3u8\?[^"\'\s\\]*')
+# 页面是 JSON 字符串，里面的 & 被转成 \u0026（有时套两层反斜杠），不还原就截在 keeptime 上，
+# 拿到的地址少了 wsSecret 签名 → 403
+ESCAPED_AMP = re.compile(r"\\+u0026")
 
 
 def _grab_streams(page):
     flv, hls = {}, {}
+    page = ESCAPED_AMP.sub("&", page)
     for rx, bag in ((FLV_RE, flv), (HLS_RE, hls)):
         for m in rx.finditer(page):
             q, u = m.group(1), m.group(0)
